@@ -93,9 +93,39 @@ test('resolve lists every file with sizes and no per-file link requests', async 
   assert.equal(ctx.res.files[2].size, 30);
   assert.equal(ctx.res.files[2].req.labels['pikpak-ancestors'], 'f');
   assert.equal(ctx.res.files[0].req.labels['pikpak-size'], '10');
-  assert.ok(ctx.res.files.every(f => f.req.url === PENDING));
+  assert.ok(ctx.res.files.every(f => /^https:\/\/pikpak-pending\.invalid\/file\?id=[a-f0-9]{32}$/i.test(f.req.url)));
+  assert.ok(ctx.res.files.every(f => f.req.labels["pikpak-pending-id"]));
+  assert.ok(Object.keys(r.storage).some(k => k.indexOf("pending_task:") === 0));
   assert.equal(r.calls.length, 3);
   assert.ok(!r.calls.some(c => /file_info|restore/.test(c.url)));
+});
+
+
+test('Android fallback restores task metadata from opaque pending URL without exposing share tokens', async () => {
+  const storage = {};
+  const r = runtime(listingReplies(), {}, storage);
+  const ctx = { req: { url: 'https://mypikpak.com/s/test' } };
+  await r.resolve(ctx);
+  const task = ctx.res.files[0].req;
+  const id = /[?&]id=([a-f0-9]{32})/i.exec(task.url)[1];
+  const meta = JSON.parse(storage['pending_task:' + id]);
+  assert.equal(meta.shareId, 'test');
+  assert.equal(meta.fileId, 'a');
+  assert.ok(!task.url.includes('pass'));
+  assert.ok(!task.url.includes(meta.shareId + '&'));
+  const req = { url: task.url, labels: {} };
+  const start = runtime([
+    { body: { captcha_token: 'c' } },
+    { body: { file_info: { web_content_link: 'https://download.example/android-fallback' } } },
+  ], {}, storage);
+  await start.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://download.example/android-fallback');
+});
+
+test('bounded mapPool preserves input order and returns every result', async () => {
+  const r = runtime([]);
+  const values = await r.context.mapPool([3, 1, 2], 2, value => Promise.resolve(value * 2));
+  assert.deepEqual(Array.from(values), [6, 2, 4]);
 });
 
 test('listing failure is a visible error, not a fallback download', async () => {
