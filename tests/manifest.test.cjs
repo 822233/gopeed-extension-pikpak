@@ -14,3 +14,10 @@ test('onDone remains scoped to extension-owned PikPak tasks', () => {
   assert.ok(script, 'onDone script exists');
   assert.deepEqual(script.match.labels, ['pikpak-share-file']);
 });
+
+test('onError refresh handler is scoped to PikPak share tasks', () => {
+  const script = manifest.scripts.find(item => item.event === 'onError');
+  assert.ok(script, 'onError script exists');
+  assert.deepEqual(script.match.labels, ['pikpak-share-file']);
+  assert.equal(script.entry, 'index.js');
+});
