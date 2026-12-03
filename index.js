@@ -245,8 +245,44 @@ function waitForRetry(ms) {
 }
 
 function requestJsonOnce(opts) {
-  // Gopeed's fetch hides transport errors and offers no request timeout option.
-  // Its XMLHttpRequest implementation supports a real HTTP client timeout.
+  // Android 端部分 Gopeed 版本的 XMLHttpRequest 可能一直不回调，优先使用 fetch。
+  // 保留 XHR 作为旧运行环境的兼容回退；两条路径都受 30 秒超时限制。
+  if (typeof fetch === "function") {
+    var timer = null;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(new Error("request timed out (30s)"));
+      }, REQUEST_TIMEOUT_MS);
+    });
+    var request = fetch(opts.url, {
+      method: opts.method || "GET",
+      headers: opts.headers || {},
+      body: opts.body || undefined,
+    }).then(function (resp) {
+      return resp.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { /* non-JSON */ }
+        var retryAfter = null;
+        try {
+          if (resp.headers && resp.headers.get) retryAfter = resp.headers.get("Retry-After");
+        } catch (e2) {}
+        return {
+          status: resp.status,
+          ok: resp.status >= 200 && resp.status < 300,
+          text: text,
+          data: data,
+          retryAfter: retryAfter,
+        };
+      });
+    });
+    return Promise.race([request, timeout]).then(function (result) {
+      if (timer !== null) clearTimeout(timer);
+      return result;
+    }, function (error) {
+      if (timer !== null) clearTimeout(timer);
+      throw error;
+    });
+  }
   return new Promise(function (resolve, reject) {
     var xhr = new XMLHttpRequest();
     xhr.open(opts.method || "GET", opts.url);
@@ -855,75 +891,66 @@ function resolveByRestore(client, shareId, items) {
 }
 
 // ====== 业务逻辑 ======
-function listAllFiles(client, shareId, parentId, pathPrefix, ancestors) {
-  // 递归列出所有文件，返回 [{name, path, size, id, ancestors}]
+function listAllFiles(client, shareId, parentId, pathPrefix, ancestors, limiter) {
+  // 递归列出全部文件；目录并发处理，但所有目录请求共享同一个并发闸门。
   ancestors = ancestors || [];
   var out = [];
   var pageToken = "";
-  var page = 0;
   function loop() {
-    page++;
-    return client
-      .getShareDetail(shareId, parentId, pageToken)
-      .then(function (resp) {
-        if (
-          resp.share_status === "PASS_CODE_EMPTY" ||
-          resp.share_status === "PASS_CODE_ERROR"
-        ) {
-          throw new Error(
-            "分享需要密码，请在扩展设置 share_pwd 中填入访问密码"
+    return limiter.run(function () {
+      return client.getShareDetail(shareId, parentId, pageToken);
+    }).then(function (resp) {
+      if (
+        resp.share_status === "PASS_CODE_EMPTY" ||
+        resp.share_status === "PASS_CODE_ERROR"
+      ) {
+        throw new Error("分享需要密码，请在扩展设置 share_pwd 中填入访问密码");
+      }
+      if (resp.share_status && resp.share_status !== "OK") {
+        throw new Error(
+          "分享状态异常：" + resp.share_status + " " + (resp.share_status_text || "")
+        );
+      }
+      var files = resp.files || [];
+      var subTasks = [];
+      for (var i = 0; i < files.length; i++) {
+        var f = files[i];
+        if (f.kind === "drive#folder") {
+          subTasks.push({ folder: f });
+        } else {
+          out.push({
+            id: f.id,
+            name: f.name,
+            path: pathPrefix,
+            size: parseInt(f.size, 10) || 0,
+            ancestors: ancestors,
+          });
+        }
+      }
+      pageToken = resp.next_page_token || "";
+      var next = pageToken ? loop() : Promise.resolve();
+      return next.then(function () {
+        return mapPool(subTasks, 3, function (task) {
+          var sub = pathPrefix
+            ? pathPrefix + "/" + task.folder.name
+            : task.folder.name;
+          return listAllFiles(
+            client,
+            shareId,
+            task.folder.id,
+            sub,
+            ancestors.concat([task.folder.id]),
+            limiter
           );
-        }
-        if (resp.share_status && resp.share_status !== "OK") {
-          throw new Error(
-            "分享状态异常：" +
-              resp.share_status +
-              " " +
-              (resp.share_status_text || "")
-          );
-        }
-        var files = resp.files || [];
-        var subTasks = [];
-        for (var i = 0; i < files.length; i++) {
-          var f = files[i];
-          if (f.kind === "drive#folder") {
-            subTasks.push({ folder: f });
-          } else {
-            out.push({
-              id: f.id,
-              name: f.name,
-              path: pathPrefix,
-              size: parseInt(f.size, 10) || 0,
-              ancestors: ancestors,
-            });
-          }
-        }
-        pageToken = resp.next_page_token || "";
-        var next = pageToken ? loop() : Promise.resolve();
-        return next.then(function () {
-          // 串行处理子文件夹（避免并发触发风控）
-          return subTasks.reduce(function (p, t) {
-            return p.then(function () {
-              var sub = pathPrefix
-                ? pathPrefix + "/" + t.folder.name
-                : t.folder.name;
-              return listAllFiles(
-                client,
-                shareId,
-                t.folder.id,
-                sub,
-                ancestors.concat([t.folder.id])
-              ).then(function (childFiles) {
-                out = out.concat(childFiles);
-              });
-            });
-          }, Promise.resolve());
         });
+      }).then(function (nested) {
+        for (var j = 0; j < nested.length; j++) {
+          if (nested[j] && nested[j].length) out = out.concat(nested[j]);
+        }
       });
+    });
   }
-  return loop().then(function () {
-    return out;
-  });
+  return loop().then(function () { return out; });
 }
 
 function pickDownloadUrl(fileInfo, useTrans) {
@@ -950,6 +977,65 @@ var UserError = typeof MessageError !== "undefined" ? MessageError : Error;
 // and when logged in saves only that file to the user's drive if PikPak gives no direct link.
 // A reserved, nonresolving domain keeps an unresolved task from downloading the share page.
 var PENDING_URL = "https://pikpak-pending.invalid/file";
+
+// 占位 URL 只携带随机索引，不暴露分享密码令牌等敏感元数据。
+// Gopeed Android 若未持久化 labels，可通过 storage 恢复任务信息。
+function pendingMetaKey(id) {
+  return "pending_task:" + id;
+}
+function buildPendingUrl(id) {
+  return PENDING_URL + "?id=" + encodeURIComponent(id);
+}
+function parsePendingId(url) {
+  var match = /[?&]id=([a-f0-9]{32})(?:&|$)/i.exec(String(url || ""));
+  return match ? match[1] : "";
+}
+
+// 全局并发闸门，限制递归目录遍历中的 API 请求总数，避免嵌套目录放大并发。
+function createLimiter(limit) {
+  var active = 0;
+  var queue = [];
+  function drain() {
+    while (active < limit && queue.length) {
+      (function (job) {
+        active++;
+        Promise.resolve().then(job.fn).then(job.resolve, job.reject).then(function () {
+          active--;
+          drain();
+        });
+      })(queue.shift());
+    }
+  }
+  return {
+    run: function (fn) {
+      return new Promise(function (resolve, reject) {
+        queue.push({ fn: fn, resolve: resolve, reject: reject });
+        drain();
+      });
+    },
+  };
+}
+
+function mapPool(items, concurrency, fn) {
+  var cursor = 0;
+  var results = new Array(items.length);
+  function worker() {
+    function next() {
+      if (cursor >= items.length) return Promise.resolve();
+      var index = cursor++;
+      return Promise.resolve().then(function () {
+        return fn(items[index], index);
+      }).then(function (value) {
+        results[index] = value;
+      }).then(next);
+    }
+    return next();
+  }
+  var workers = [];
+  var count = Math.min(concurrency, items.length);
+  for (var i = 0; i < count; i++) workers.push(worker());
+  return Promise.all(workers).then(function () { return results; });
+}
 
 gopeed.events.onResolve(function (ctx) {
   var settings = gopeed.settings || {};
@@ -979,8 +1065,9 @@ gopeed.events.onResolve(function (ctx) {
     })
     .then(function (token) {
       client.passCodeToken = token;
-      // 从根目录开始递归列；URL 里的 initialParentId 仅是 UI 跳转参数，不影响列全部文件
-      return listAllFiles(client, parsed.shareId, "", "");
+      // 从根目录开始递归列；全局最多 3 个目录 API 请求并发，且不设置会静默截断的硬截止时间。
+      var listingLimiter = createLimiter(3);
+      return listAllFiles(client, parsed.shareId, "", "", [], listingLimiter);
     })
     .then(function (files) {
       if (!files.length) {
@@ -991,18 +1078,27 @@ gopeed.events.onResolve(function (ctx) {
       ctx.res = {
         name: files.length > 1 ? "PikPak-" + parsed.shareId.slice(-10) : files[0].name,
         files: files.map(function (item) {
+          var pendingId = genDeviceId();
+          storageSet(pendingMetaKey(pendingId), JSON.stringify({
+            shareId: parsed.shareId,
+            fileId: item.id,
+            name: item.name,
+            ancestors: (item.ancestors || []).join(","),
+            size: String(item.size || 0),
+          }));
           return {
             name: item.name,
             path: item.path || "",
             size: item.size,
             req: {
-              url: PENDING_URL,
+              url: buildPendingUrl(pendingId),
               labels: {
                 "pikpak-share-file": "1",
                 "pikpak-share-id": parsed.shareId,
                 "pikpak-file-id": item.id,
-                "pikpak-ancestors": item.ancestors.join(","),
+                "pikpak-ancestors": (item.ancestors || []).join(","),
                 "pikpak-size": String(item.size || 0),
+                "pikpak-pending-id": pendingId,
               },
             },
           };
@@ -1020,20 +1116,32 @@ gopeed.events.onResolve(function (ctx) {
 gopeed.events.onStart(function (ctx) {
   var req = ctx.task.meta.req;
   var labels = req.labels || {};
-  if (labels["pikpak-share-file"] !== "1") return;
+  var pendingId = labels["pikpak-pending-id"] || parsePendingId(req.url);
+  var pendingMeta = null;
+  try {
+    var rawMeta = pendingId ? storageGet(pendingMetaKey(pendingId)) : "";
+    pendingMeta = rawMeta ? JSON.parse(rawMeta) : null;
+  } catch (e) {
+    pendingMeta = null;
+  }
+  var isPikpak = labels["pikpak-share-file"] === "1" || !!pendingMeta;
+  if (!isPikpak) return;
   // Also drop an old signed link on resume. Gopeed 1.9.3 logs onStart errors but still
   // starts the task, so on any failure the task fails on PENDING_URL instead.
   req.url = PENDING_URL;
   var settings = gopeed.settings || {};
   var client = new PikPakClient(settings);
-  var shareId = labels["pikpak-share-id"];
+  var shareId = labels["pikpak-share-id"] || (pendingMeta && pendingMeta.shareId) || "";
+  var fileId = labels["pikpak-file-id"] || (pendingMeta && pendingMeta.fileId) || "";
   var item = {
-    id: labels["pikpak-file-id"],
-    name: (ctx.task.meta.res && ctx.task.meta.res.name) || labels["pikpak-file-id"],
-    ancestors: labels["pikpak-ancestors"] ? labels["pikpak-ancestors"].split(",") : [],
+    id: fileId,
+    name: labels["pikpak-name"] || (pendingMeta && pendingMeta.name) ||
+      (ctx.task.meta.res && ctx.task.meta.res.name) || fileId,
+    ancestors: (labels["pikpak-ancestors"] || (pendingMeta && pendingMeta.ancestors) || "")
+      .split(",").filter(function (value) { return !!value; }),
     url: "",
   };
-  var expectedSize = parseInt(labels["pikpak-size"], 10) || 0;
+  var expectedSize = parseInt(labels["pikpak-size"] || (pendingMeta && pendingMeta.size), 10) || 0;
   var previewDetected = false;
   var loggedIn = false;
 
