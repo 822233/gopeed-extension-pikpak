@@ -120,6 +120,9 @@ test('Android fallback restores task metadata from opaque pending URL without ex
   ], {}, storage);
   await start.start({ task: { meta: { req } } });
   assert.equal(req.url, 'https://download.example/android-fallback');
+  assert.equal(req.labels["pikpak-share-file"], "1");
+  assert.equal(req.labels["pikpak-share-id"], "test");
+  assert.equal(req.labels["pikpak-file-id"], "a");
 });
 
 test('bounded mapPool preserves input order and returns every result', async () => {
