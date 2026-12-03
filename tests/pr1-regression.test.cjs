@@ -107,7 +107,7 @@ test('file selection returns complete metadata without any file-info requests', 
   assert.equal(ctx.res.files.length, 2);
   assert.equal(ctx.res.files[1].size, 20);
   assert.equal(ctx.res.files[1].req.labels['pikpak-file-id'], 'b');
-  assert.ok(ctx.res.files.every(f => f.req.url.endsWith('.invalid/file')));
+  assert.ok(ctx.res.files.every(f => /^https:\/\/pikpak-pending\.invalid\/file\?id=[a-f0-9]{32}$/i.test(f.req.url)));
   assert.equal(r.calls.length, 2);
   assert.ok(!r.calls.some(c => c.url.includes('file_info')));
 });
