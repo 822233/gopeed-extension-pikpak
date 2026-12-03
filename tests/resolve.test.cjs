@@ -8,7 +8,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../index.js
 
 function runtime(responses = [], settings = {}, storage = {}) {
   const calls = [], logs = [], delays = [];
-  let resolve, start, done;
+  let resolve, start, done, error;
   class MessageError extends Error {}
   class XHR {
     open(method, url) { this.method = method; this.url = url; }
@@ -33,13 +33,13 @@ function runtime(responses = [], settings = {}, storage = {}) {
     setTimeout(fn, ms) { delays.push(ms); fn(); },
     gopeed: {
       settings,
-      events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; }, onDone(fn) { done = fn; } },
+      events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; }, onError(fn) { error = fn; }, onDone(fn) { done = fn; } },
       storage: { get: k => (k in storage ? storage[k] : null), set: (k, v) => { storage[k] = String(v); } },
       logger: Object.fromEntries(['debug', 'info', 'warn', 'error'].map(k => [k, (...a) => logs.push(a.join(' '))])),
     },
   });
   vm.runInContext(source, context);
-  return { context, calls, logs, delays, resolve, start, done, MessageError, storage };
+  return { context, calls, logs, delays, resolve, start, error, done, MessageError, storage };
 }
 
 const PENDING = 'https://pikpak-pending.invalid/file';
@@ -49,6 +49,21 @@ const labels = (id, ancestors = '') => ({
 function loggedInStorage() {
   return { device_id: 'dev', account: 'u', access_token: 'tok', refresh_token: 'rt', user_id: 'uid',
     expires_at: String(Date.now() + 3600e3) };
+}
+
+function errorTask(url, initialLabels = labels('a')) {
+  let continues = 0;
+  const req = {
+    url,
+    labels: Object.assign({}, initialLabels),
+    setUrl(next) { this.url = next; },
+    putLabel(key, value) { this.labels[key] = value; },
+  };
+  const task = {
+    meta: { req },
+    continue() { continues++; },
+  };
+  return { ctx: { task }, req, get continues() { return continues; } };
 }
 
 test('network and timeout failures recover with backoff and finite request timeout', async () => {
@@ -113,7 +128,15 @@ test('Android fallback restores task metadata from opaque pending URL without ex
   assert.equal(meta.fileId, 'a');
   assert.ok(!task.url.includes('pass'));
   assert.ok(!task.url.includes(meta.shareId + '&'));
-  const req = { url: task.url, labels: {} };
+  // Simulate Gopeed 2.0's request wrapper: mutations must go through its methods.
+  const req = {
+    url: task.url,
+    labels: {},
+    extra: { header: {} },
+    setUrl(url) { this.url = url; },
+    putLabel(key, value) { this.labels[key] = value; },
+    putHeader(key, value) { this.extra.header[key] = value; },
+  };
   const start = runtime([
     { body: { captcha_token: 'c' } },
     { body: { file_info: { web_content_link: 'https://download.example/android-fallback' } } },
@@ -186,6 +209,53 @@ test('logged in: a file saved before is reused, not saved again', async () => {
   await r.start({ task: { meta: { req } } });
   assert.equal(req.url, 'https://download.example/own-c2');
   assert.ok(!r.calls.some(c => c.url.includes('/share/restore')));
+});
+
+
+test('Gopeed 2.0: expired PikPak URL is refreshed once and task continues', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'captcha-file-info' } },
+    { body: { file_info: { web_content_link: 'https://download.example/refreshed' } } },
+  ], { username: 'u', password: 'p' }, loggedInStorage());
+  const t = errorTask('https://download.example/expired');
+  t.ctx.error = new Error('HTTP 403 Forbidden');
+  await r.error(t.ctx);
+  assert.equal(t.req.url, 'https://download.example/refreshed');
+  assert.equal(t.req.labels['pikpak-url-refresh-attempted'], '1');
+  assert.equal(t.continues, 1);
+  assert.equal(r.calls.length, 2);
+});
+
+test('Gopeed 2.0: Content-Range failures are not treated as expired URLs', async () => {
+  const r = runtime([]);
+  const t = errorTask('https://download.example/current');
+  t.ctx.error = new Error('invalid HTTP range response: Content-Range does not match requested range');
+  await r.error(t.ctx);
+  assert.equal(t.req.url, 'https://download.example/current');
+  assert.equal(t.continues, 0);
+  assert.equal(r.calls.length, 0);
+});
+
+test('Gopeed 2.0: quota-related 403 errors are not retried with a new URL', async () => {
+  const r = runtime([]);
+  const t = errorTask('https://download.example/current');
+  t.ctx.error = new Error('HTTP 403: daily traffic quota exceeded');
+  await r.error(t.ctx);
+  assert.equal(t.req.url, 'https://download.example/current');
+  assert.equal(t.continues, 0);
+  assert.equal(r.calls.length, 0);
+});
+
+test('Gopeed 2.0: a task URL is refreshed at most once', async () => {
+  const r = runtime([]);
+  const t = errorTask('https://download.example/current', Object.assign(labels('a'), {
+    'pikpak-url-refresh-attempted': '1',
+  }));
+  t.ctx.error = new Error('HTTP 403 Forbidden');
+  await r.error(t.ctx);
+  assert.equal(t.req.url, 'https://download.example/current');
+  assert.equal(t.continues, 0);
+  assert.equal(r.calls.length, 0);
 });
 
 test('other tasks are left alone', async () => {
