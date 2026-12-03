@@ -25,6 +25,7 @@
     {
       "event": "onStart",
       "match": {
+        "urls": ["*://pikpak-pending.invalid/*"],
         "labels": ["pikpak-share-file"]
       },
       "entry": "index.js"
