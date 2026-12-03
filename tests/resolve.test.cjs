@@ -234,25 +234,27 @@ test('Range unsupported by CDN does not block an otherwise valid video link', as
 
 test('cleanup defaults to keep; trash and permanent delete only target extension-saved copies', async () => {
   const key = 'restored:test:file';
-  const st = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
-  const keep = runtime([], {}, st);
+  const keepStorage = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
+  const keep = runtime([], {}, keepStorage);
   await keep.done({ task: { meta: { req: { labels: labels('file') } } } });
   assert.equal(keep.calls.length, 0);
   assert.equal(keep.storage[key], 'extension-owned-copy');
 
+  const trashStorage = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
   const trash = runtime([
     { body: { captcha_token: 'captcha-trash' } },
     { body: {} },
-  ], { username: 'u', password: 'p', cleanup_after_download: 'trash' }, st);
+  ], { username: 'u', password: 'p', cleanup_after_download: 'trash' }, trashStorage);
   await trash.done({ task: { meta: { req: { labels: labels('file') } } } });
   assert.ok(trash.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
   assert.ok(!trash.calls.some(c => c.url.includes('/drive/v1/files:batchDelete')));
   assert.equal(trash.storage[key], '');
 
+  const permanentStorage = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
   const permanent = runtime([
     { body: { captcha_token: 'captcha-delete' } },
     { body: {} },
-  ], { username: 'u', password: 'p', cleanup_after_download: 'delete' }, st);
+  ], { username: 'u', password: 'p', cleanup_after_download: 'delete' }, permanentStorage);
   await permanent.done({ task: { meta: { req: { labels: labels('file') } } } });
   const deleteCall = permanent.calls.find(c => c.url.includes('/drive/v1/files:batchDelete'));
   assert.ok(deleteCall, 'permanent-delete mode calls PikPak batchDelete');
