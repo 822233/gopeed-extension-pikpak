@@ -6,7 +6,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../index.js
 
 function runtime(responses = []) {
   const calls = [], logs = [], delays = [];
-  let resolve, start;
+  let resolve, start, done;
   class MessageError extends Error {}
   class XHR {
     open(method, url) { this.method = method; this.url = url; }
@@ -26,7 +26,7 @@ function runtime(responses = []) {
   const context = vm.createContext({
     XMLHttpRequest: XHR, MessageError,
     setTimeout(fn, ms) { delays.push(ms); fn(); },
-    gopeed: { settings: {}, events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; } },
+    gopeed: { settings: {}, events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; }, onDone(fn) { done = fn; } },
       logger: Object.fromEntries(['info', 'warn', 'error'].map(k => [k, (...args) => logs.push(args.join(' '))])) },
   });
   vm.runInContext(source, context);
