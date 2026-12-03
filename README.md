@@ -37,10 +37,10 @@
 打开下面这个链接（桌面端 Gopeed 已运行时）：
 
 ```
-gopeed://install/https%3A%2F%2Fgithub.com%2FTeamBreakerr%2Fgopeed-extension-pikpak
+gopeed://install/https%3A%2F%2Fgithub.com%2F822233%2Fgopeed-extension-pikpak
 ```
 
-或在 Gopeed 扩展页粘贴：`https://github.com/TeamBreakerr/gopeed-extension-pikpak`
+或在 Gopeed 扩展页粘贴：`https://github.com/822233/gopeed-extension-pikpak`
 
 ### 本地开发模式
 
