@@ -1,0 +1,35 @@
+name: Node.js 自动化测试
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 语法、配置与回归测试
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 检查 JavaScript 语法
+        run: |
+          node --check index.js
+          node --check tests/resolve.test.cjs
+          node --check tests/pr1-regression.test.cjs
+
+      - name: 验证扩展配置
+        run: node -e "JSON.parse(require('node:fs').readFileSync('manifest.json', 'utf8'))"
+
+      - name: 运行离线回归测试
+        run: node --test tests/*.test.cjs
