@@ -894,6 +894,7 @@ function resolveByRestore(client, shareId, items) {
 function listAllFiles(client, shareId, parentId, pathPrefix, ancestors, limiter) {
   // 递归列出全部文件；目录并发处理，但所有目录请求共享同一个并发闸门。
   ancestors = ancestors || [];
+  limiter = limiter || createLimiter(3);
   var out = [];
   var pageToken = "";
   function loop() {
