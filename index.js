@@ -376,6 +376,8 @@ function PikPakClient(settings) {
   this.apiHost = (settings && settings.api_host) || "api-drive.mypikpak.net";
   this.userHost = (settings && settings.user_host) || "user.mypikpak.net";
   this.useTrans = settings && settings.use_transcoding === "1";
+  // 禁用媒体链接时强制使用原始下载地址；无原始直链则转存到个人网盘获取 FETCH 链接。
+  this.disableMediaLink = settings && settings.disable_media_link === "1";
   this.sharePwd = (settings && settings.share_pwd) || "";
   this.username = String((settings && settings.username) || "").trim();
   this.password = String((settings && settings.password) || "");
@@ -783,10 +785,14 @@ PikPakClient.prototype.restore = function (shareId, fileIds, ancestorIds) {
   );
 };
 
-PikPakClient.prototype.getOwnFile = function (fileId) {
-  // Use the exact GET action required by PikPak when generating web_content_link.
-  // Legacy _magic/usage/thumbnail parameters can produce a link that returns HTTP 404.
-  return this._request("/drive/v1/files/" + fileId, "GET");
+PikPakClient.prototype.getOwnFile = function (fileId, disableMediaLink) {
+  // 默认保持现有精确 GET 请求；仅在用户启用禁用媒体链接时使用官方 FETCH 模式。
+  // 不附加 _magic / thumbnail 等旧参数，避免生成的下载链接返回 HTTP 404。
+  return this._request(
+    "/drive/v1/files/" + fileId,
+    "GET",
+    disableMediaLink ? { usage: "FETCH" } : null
+  );
 };
 
 // 转存过的文件记在 storage 里，重复解析同一分享时直接复用，不再占用每日转存次数
@@ -818,9 +824,9 @@ function resolveByRestore(client, shareId, items) {
           return;
         }
         return client
-          .getOwnFile(ownId)
+          .getOwnFile(ownId, client.disableMediaLink)
           .then(function (fi) {
-            item.url = fi.trashed ? "" : pickDownloadUrl(fi, client.useTrans);
+            item.url = fi.trashed ? "" : pickDownloadUrl(fi, client.useTrans && !client.disableMediaLink);
           })
           .catch(function () {
             item.url = "";
@@ -857,8 +863,8 @@ function resolveByRestore(client, shareId, items) {
                   var ownId = trace[item.id];
                   if (!ownId) return;
                   storageSet(restoreCacheKey(shareId, item.id), ownId);
-                  return client.getOwnFile(ownId).then(function (fi) {
-                    item.url = pickDownloadUrl(fi, client.useTrans);
+                  return client.getOwnFile(ownId, client.disableMediaLink).then(function (fi) {
+                    item.url = pickDownloadUrl(fi, client.useTrans && !client.disableMediaLink);
                   });
                 });
               }, Promise.resolve());
@@ -871,8 +877,8 @@ function resolveByRestore(client, shareId, items) {
                 gopeed.logger.info("[pikpak] source files already belong to this account; trying direct download");
                 return group.reduce(function (p2, item) {
                   return p2.then(function () {
-                    return client.getOwnFile(item.id).then(function (fi) {
-                      item.url = fi.trashed ? "" : pickDownloadUrl(fi, client.useTrans);
+                    return client.getOwnFile(item.id, client.disableMediaLink).then(function (fi) {
+                      item.url = fi.trashed ? "" : pickDownloadUrl(fi, client.useTrans && !client.disableMediaLink);
                       if (!item.url) throw new Error("自己的网盘文件没有可用下载地址：" + item.name);
                     });
                   });
@@ -1173,10 +1179,12 @@ gopeed.events.onStart(function (ctx) {
       // 正式直链、转码模式及不支持 Range 的服务器保持原有下载路径。
       return client.getFileInfo(shareId, item.id).then(function (info) {
         var fi = info.file_info || info;
-        if (fi.web_content_link || client.useTrans) {
-          item.url = pickDownloadUrl(fi, client.useTrans);
+        if (fi.web_content_link || (client.useTrans && !client.disableMediaLink)) {
+          item.url = pickDownloadUrl(fi, client.useTrans && !client.disableMediaLink);
           return;
         }
+        // 禁用媒体链接：不使用 medias 播放地址，改走个人网盘 FETCH 原始下载链路。
+        if (client.disableMediaLink) return;
         var stream = pickDownloadUrl(fi, false);
         if (!stream || !expectedSize) {
           item.url = stream;
@@ -1206,9 +1214,11 @@ gopeed.events.onStart(function (ctx) {
           loggedIn
             ? "已登录，但未能拿到下载地址" +
                 (client.restoreError ? "（" + client.restoreError + "）" : "")
-            : previewDetected
-              ? "匿名分享返回的是视频预览片段（小于原文件），无法下载完整视频；请在扩展设置中填写 PikPak 账号或 refresh_token"
-              : "匿名访问只提供视频的下载地址，其他文件请在扩展设置中填写 PikPak 账号密码或 refresh_token"
+            : client.disableMediaLink
+              ? "已启用禁用媒体链接，但匿名分享没有提供原始下载直链；请在扩展设置中填写 PikPak 账号或 refresh_token，以转存后获取原始文件"
+              : previewDetected
+                ? "匿名分享返回的是视频预览片段（小于原文件），无法下载完整视频；请在扩展设置中填写 PikPak 账号或 refresh_token"
+                : "匿名访问只提供视频的下载地址，其他文件请在扩展设置中填写 PikPak 账号密码或 refresh_token"
         );
       }
       req.extra = req.extra || {};
