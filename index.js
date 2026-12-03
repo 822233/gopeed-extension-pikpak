@@ -974,6 +974,94 @@ function pickDownloadUrl(fileInfo, useTrans) {
   return "";
 }
 
+/*
+ * Resolve a fresh URL through the same path used when a task starts.
+ * Shared by onStart and Gopeed 2.0 onError recovery to preserve all URL modes.
+ */
+function resolvePikpakTaskUrl(client, settings, shareId, item, expectedSize) {
+  var previewDetected = false;
+  var loggedIn = false;
+  return client.ensureLogin()
+    .then(function (ok) {
+      loggedIn = ok;
+      if (!settings.share_pwd) return;
+      return client.getShareInfo(shareId, settings.share_pwd).then(function (info) {
+        client.passCodeToken = info.pass_code_token || "";
+      });
+    })
+    .then(function () {
+      return client.getFileInfo(shareId, item.id).then(function (info) {
+        var fi = info.file_info || info;
+        if (fi.web_content_link || (client.useTrans && !client.disableMediaLink)) {
+          item.url = pickDownloadUrl(fi, client.useTrans && !client.disableMediaLink);
+          return;
+        }
+        if (client.disableMediaLink) return;
+        var stream = pickDownloadUrl(fi, false);
+        if (!stream || !expectedSize) {
+          item.url = stream;
+          return;
+        }
+        return probeSize(stream).then(function (total) {
+          if (total > 0 && total < expectedSize) {
+            previewDetected = true;
+            gopeed.logger.warn(
+              "[pikpak] anonymous stream is a preview: " + total + "/" + expectedSize + " bytes"
+            );
+            return;
+          }
+          item.url = stream;
+        });
+      });
+    })
+    .then(function () {
+      if (item.url || !loggedIn) return;
+      return resolveByRestore(client, shareId, [item]);
+    })
+    .then(function () {
+      if (!item.url || !/^https?:\/\//i.test(item.url)) {
+        throw new Error(
+          loggedIn
+            ? "已登录，但未能拿到下载地址" +
+                (client.restoreError ? "（" + client.restoreError + "）" : "")
+            : client.disableMediaLink
+              ? "已启用禁用媒体链接，但匿名分享没有提供原始下载直链；请在扩展设置中填写 PikPak 账号或 refresh_token，以转存后获取原始文件"
+              : previewDetected
+                ? "匿名分享返回的是视频预览片段（小于原文件），无法下载完整视频；请在扩展设置中填写 PikPak 账号或 refresh_token"
+                : "匿名访问只提供视频的下载地址，其他文件请在扩展设置中填写 PikPak 账号密码或 refresh_token"
+        );
+      }
+      return item.url;
+    });
+}
+
+function setTaskRequestUrl(req, url) {
+  if (req && typeof req.setUrl === "function") {
+    return Promise.resolve(req.setUrl(url));
+  }
+  req.url = url;
+  return Promise.resolve();
+}
+
+function setTaskRequestHeader(req, name, value) {
+  if (req && typeof req.putHeader === "function") {
+    return Promise.resolve(req.putHeader(name, value));
+  }
+  req.extra = req.extra || {};
+  req.extra.header = req.extra.header || {};
+  req.extra.header[name] = value;
+  return Promise.resolve();
+}
+
+function isRefreshableDownloadError(error) {
+  var message = error && error.message ? error.message : String(error || "");
+  if (/quota|bandwidth|traffic|daily|rate.?limit|too many requests|流量|额度|配额|超出上限|次数用完/i.test(message)) {
+    return false;
+  }
+  return /\b(?:401|403)\b/i.test(message) ||
+    /ExpiredToken|SignatureDoesNotMatch|RequestExpired|Request has expired|签名.{0,8}过期|链接.{0,8}过期|下载地址.{0,8}失效/i.test(message);
+}
+
 // 只有 MessageError 会被 Gopeed 展示给用户；普通 Error 或空结果都会让 Gopeed
 // 退回成把分享页当普通 HTTP 下载，解析出一个"未知文件"
 var UserError = typeof MessageError !== "undefined" ? MessageError : Error;
@@ -1143,9 +1231,8 @@ gopeed.events.onStart(function (ctx) {
     labels["pikpak-size"] = labels["pikpak-size"] || pendingMeta.size || "0";
     labels["pikpak-pending-id"] = labels["pikpak-pending-id"] || pendingId;
   }
-  // Also drop an old signed link on resume. Gopeed 1.9.3 logs onStart errors but still
-  // starts the task, so on any failure the task fails on PENDING_URL instead.
-  req.url = PENDING_URL;
+  // Drop any stale signed URL before resolving the selected PikPak file again.
+  var resetRequest = setTaskRequestUrl(req, PENDING_URL);
   var settings = gopeed.settings || {};
   var client = new PikPakClient(settings);
   var shareId = labels["pikpak-share-id"] || (pendingMeta && pendingMeta.shareId) || "";
@@ -1159,79 +1246,77 @@ gopeed.events.onStart(function (ctx) {
     url: "",
   };
   var expectedSize = parseInt(labels["pikpak-size"] || (pendingMeta && pendingMeta.size), 10) || 0;
-  var previewDetected = false;
-  var loggedIn = false;
-
-  return Promise.resolve()
+  return Promise.resolve(resetRequest)
     .then(function () {
       if (!shareId || !item.id) throw new Error("缺少分享或文件标识，请重新创建任务");
-      return client.ensureLogin();
+      return resolvePikpakTaskUrl(client, settings, shareId, item, expectedSize);
     })
-    .then(function (ok) {
-      loggedIn = ok;
-      if (!settings.share_pwd) return;
-      return client.getShareInfo(shareId, settings.share_pwd).then(function (info) {
-        client.passCodeToken = info.pass_code_token || "";
-      });
-    })
-    .then(function () {
-      // 先试分享内的直链（匿名时通常是视频流）。只有媒体流需要检查是否为短预览；
-      // 正式直链、转码模式及不支持 Range 的服务器保持原有下载路径。
-      return client.getFileInfo(shareId, item.id).then(function (info) {
-        var fi = info.file_info || info;
-        if (fi.web_content_link || (client.useTrans && !client.disableMediaLink)) {
-          item.url = pickDownloadUrl(fi, client.useTrans && !client.disableMediaLink);
-          return;
-        }
-        // 禁用媒体链接：不使用 medias 播放地址，改走个人网盘 FETCH 原始下载链路。
-        if (client.disableMediaLink) return;
-        var stream = pickDownloadUrl(fi, false);
-        if (!stream || !expectedSize) {
-          item.url = stream;
-          return;
-        }
-        return probeSize(stream).then(function (total) {
-          if (total > 0 && total < expectedSize) {
-            previewDetected = true;
-            gopeed.logger.warn(
-              "[pikpak] anonymous stream is a preview: " + total + "/" + expectedSize + " bytes"
-            );
-            return;
-          }
-          // total=-1 表示 Range 不可用；不因此拒绝原本可下载的链接。
-          item.url = stream;
+    .then(function (url) {
+      return setTaskRequestHeader(req, "User-Agent", DEFAULT_UA)
+        .then(function () { return setTaskRequestHeader(req, "Referer", "https://mypikpak.com/"); })
+        .then(function () { return setTaskRequestUrl(req, url); })
+        .then(function () {
+          gopeed.logger.info("[pikpak] download URL ready for file " + item.id);
         });
-      });
-    })
-    .then(function () {
-      if (item.url || !loggedIn) return;
-      // 只转存这一个被选中的文件；检测到预览片段时也从网盘取完整原文件。
-      return resolveByRestore(client, shareId, [item]);
-    })
-    .then(function () {
-      if (!item.url || !/^https?:\/\//i.test(item.url)) {
-        throw new Error(
-          loggedIn
-            ? "已登录，但未能拿到下载地址" +
-                (client.restoreError ? "（" + client.restoreError + "）" : "")
-            : client.disableMediaLink
-              ? "已启用禁用媒体链接，但匿名分享没有提供原始下载直链；请在扩展设置中填写 PikPak 账号或 refresh_token，以转存后获取原始文件"
-              : previewDetected
-                ? "匿名分享返回的是视频预览片段（小于原文件），无法下载完整视频；请在扩展设置中填写 PikPak 账号或 refresh_token"
-                : "匿名访问只提供视频的下载地址，其他文件请在扩展设置中填写 PikPak 账号密码或 refresh_token"
-        );
-      }
-      req.extra = req.extra || {};
-      req.extra.header = req.extra.header || {};
-      req.extra.header["User-Agent"] = DEFAULT_UA;
-      req.extra.header.Referer = "https://mypikpak.com/";
-      req.url = item.url;
-      gopeed.logger.info("[pikpak] download URL ready for file " + item.id);
     })
     .catch(function (e) {
       var message = "PikPak 下载地址解析失败：" + ((e && e.message) || String(e));
       gopeed.logger.error("[pikpak] " + message);
       throw new UserError(message);
+    });
+});
+
+
+// Gopeed 2.0: refresh an expired PikPak signed URL once, without retrying
+// unrelated transport/Range failures or account quota/rate-limit errors.
+gopeed.events.onError(function (ctx) {
+  var task = ctx && ctx.task;
+  var req = task && task.meta && task.meta.req;
+  var labels = (req && req.labels) || {};
+  if (labels["pikpak-share-file"] !== "1") return;
+  if (!isRefreshableDownloadError(ctx.error)) return;
+  if (labels["pikpak-url-refresh-attempted"] === "1") return;
+  if (!req || typeof req.setUrl !== "function" ||
+      typeof req.putLabel !== "function" ||
+      !task || typeof task.continue !== "function") {
+    gopeed.logger.warn("[pikpak] URL refresh skipped: Gopeed 2.0 request recovery API unavailable");
+    return;
+  }
+
+  var shareId = labels["pikpak-share-id"] || "";
+  var fileId = labels["pikpak-file-id"] || "";
+  if (!shareId || !fileId) return;
+  var pendingMeta = null;
+  try {
+    var pendingId = labels["pikpak-pending-id"] || "";
+    var rawMeta = pendingId ? storageGet(pendingMetaKey(pendingId)) : "";
+    pendingMeta = rawMeta ? JSON.parse(rawMeta) : null;
+  } catch (e) {
+    pendingMeta = null;
+  }
+  var item = {
+    id: fileId,
+    name: (pendingMeta && pendingMeta.name) || fileId,
+    ancestors: (labels["pikpak-ancestors"] || (pendingMeta && pendingMeta.ancestors) || "")
+      .split(",").filter(function (value) { return !!value; }),
+    url: "",
+  };
+  var expectedSize = parseInt(labels["pikpak-size"] || (pendingMeta && pendingMeta.size), 10) || 0;
+  var settings = gopeed.settings || {};
+  var client = new PikPakClient(settings);
+
+  return resolvePikpakTaskUrl(client, settings, shareId, item, expectedSize)
+    .then(function (url) {
+      if (!url || url === req.url) throw new Error("PikPak 返回的下载地址没有更新");
+      return req.putLabel("pikpak-url-refresh-attempted", "1")
+        .then(function () { return req.setUrl(url); })
+        .then(function () {
+          gopeed.logger.warn("[pikpak] refreshed expired download URL; continuing task once");
+          return task.continue();
+        });
+    })
+    .catch(function (e) {
+      gopeed.logger.warn("[pikpak] automatic URL refresh failed; task remains failed:", (e && e.message) || String(e));
     });
 });
 
