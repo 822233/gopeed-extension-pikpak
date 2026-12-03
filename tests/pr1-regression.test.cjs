@@ -143,6 +143,6 @@ test('missing download URL cannot fall back to downloading a share page', async 
   const req = { url: 'https://mypikpak.com/s/test', labels: {
     'pikpak-share-file': '1', 'pikpak-share-id': 'test', 'pikpak-file-id': 'a',
   } };
-  await assert.rejects(r.start({ task: { meta: { req } } }), /没有可用下载地址/);
+  await assert.rejects(r.start({ task: { meta: { req } } }), /匿名访问只提供视频的下载地址/);
   assert.equal(req.url, r.context.PENDING_URL);
 });
