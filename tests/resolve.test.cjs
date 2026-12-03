@@ -242,7 +242,7 @@ test('cleanup stays disabled by default and only trashes an extension-saved copy
   const cleanup = runtime([
     { body: { captcha_token: 'captcha-trash' } },
     { body: {} },
-  ], { cleanup_after_download: 'trash' }, st);
+  ], { username: 'u', password: 'p', cleanup_after_download: 'trash' }, st);
   await cleanup.done({ task: { meta: { req: { labels: labels('file') } } } });
   assert.ok(cleanup.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
   assert.equal(cleanup.storage[key], '');
