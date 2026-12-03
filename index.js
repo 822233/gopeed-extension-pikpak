@@ -1053,6 +1053,15 @@ function setTaskRequestHeader(req, name, value) {
   return Promise.resolve();
 }
 
+function setTaskRequestLabel(req, key, value) {
+  if (req && typeof req.putLabel === "function") {
+    return Promise.resolve(req.putLabel(key, value));
+  }
+  req.labels = req.labels || {};
+  req.labels[key] = value;
+  return Promise.resolve();
+}
+
 function isRefreshableDownloadError(error) {
   var message = error && error.message ? error.message : String(error || "");
   if (/quota|bandwidth|traffic|daily|rate.?limit|too many requests|流量|额度|配额|超出上限|次数用完/i.test(message)) {
@@ -1210,7 +1219,7 @@ gopeed.events.onResolve(function (ctx) {
 
 gopeed.events.onStart(function (ctx) {
   var req = ctx.task.meta.req;
-  var labels = req.labels || {};
+  var labels = Object.assign({}, req.labels || {});
   var pendingId = labels["pikpak-pending-id"] || parsePendingId(req.url);
   var pendingMeta = null;
   try {
@@ -1222,14 +1231,20 @@ gopeed.events.onStart(function (ctx) {
   var isPikpak = labels["pikpak-share-file"] === "1" || !!pendingMeta;
   if (!isPikpak) return;
   // Android 丢失 labels 时，恢复元数据并补回 labels，确保后续 onDone 清理事件仍能识别任务。
+  var labelUpdates = [];
   if (pendingMeta) {
-    if (!req.labels) req.labels = labels = {};
-    labels["pikpak-share-file"] = "1";
-    labels["pikpak-share-id"] = labels["pikpak-share-id"] || pendingMeta.shareId || "";
-    labels["pikpak-file-id"] = labels["pikpak-file-id"] || pendingMeta.fileId || "";
-    labels["pikpak-ancestors"] = labels["pikpak-ancestors"] || pendingMeta.ancestors || "";
-    labels["pikpak-size"] = labels["pikpak-size"] || pendingMeta.size || "0";
-    labels["pikpak-pending-id"] = labels["pikpak-pending-id"] || pendingId;
+    var restoredLabels = {
+      "pikpak-share-file": "1",
+      "pikpak-share-id": pendingMeta.shareId || "",
+      "pikpak-file-id": pendingMeta.fileId || "",
+      "pikpak-ancestors": pendingMeta.ancestors || "",
+      "pikpak-size": pendingMeta.size || "0",
+      "pikpak-pending-id": pendingId,
+    };
+    for (var labelKey in restoredLabels) {
+      labels[labelKey] = labels[labelKey] || restoredLabels[labelKey];
+      labelUpdates.push(setTaskRequestLabel(req, labelKey, labels[labelKey]));
+    }
   }
   // Drop any stale signed URL before resolving the selected PikPak file again.
   var resetRequest = setTaskRequestUrl(req, PENDING_URL);
@@ -1246,7 +1261,7 @@ gopeed.events.onStart(function (ctx) {
     url: "",
   };
   var expectedSize = parseInt(labels["pikpak-size"] || (pendingMeta && pendingMeta.size), 10) || 0;
-  return Promise.resolve(resetRequest)
+  return Promise.all([Promise.resolve(resetRequest), Promise.all(labelUpdates)])
     .then(function () {
       if (!shareId || !item.id) throw new Error("缺少分享或文件标识，请重新创建任务");
       return resolvePikpakTaskUrl(client, settings, shareId, item, expectedSize);
