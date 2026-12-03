@@ -1127,6 +1127,16 @@ gopeed.events.onStart(function (ctx) {
   }
   var isPikpak = labels["pikpak-share-file"] === "1" || !!pendingMeta;
   if (!isPikpak) return;
+  // Android 丢失 labels 时，恢复元数据并补回 labels，确保后续 onDone 清理事件仍能识别任务。
+  if (pendingMeta) {
+    if (!req.labels) req.labels = labels = {};
+    labels["pikpak-share-file"] = "1";
+    labels["pikpak-share-id"] = labels["pikpak-share-id"] || pendingMeta.shareId || "";
+    labels["pikpak-file-id"] = labels["pikpak-file-id"] || pendingMeta.fileId || "";
+    labels["pikpak-ancestors"] = labels["pikpak-ancestors"] || pendingMeta.ancestors || "";
+    labels["pikpak-size"] = labels["pikpak-size"] || pendingMeta.size || "0";
+    labels["pikpak-pending-id"] = labels["pikpak-pending-id"] || pendingId;
+  }
   // Also drop an old signed link on resume. Gopeed 1.9.3 logs onStart errors but still
   // starts the task, so on any failure the task fails on PENDING_URL instead.
   req.url = PENDING_URL;
