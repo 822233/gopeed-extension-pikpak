@@ -758,9 +758,15 @@ function restoreCacheKey(shareId, fileId) {
   return "restored:" + shareId + ":" + fileId;
 }
 
-// 仅将本扩展自己转存到用户网盘的副本移入回收站；不处理分享原文件。
-PikPakClient.prototype.trashOwnFile = function (fileId) {
-  return this._request("/drive/v1/files:batchTrash", "POST", null, { ids: [fileId] });
+// 仅处理本扩展记录的转存副本；永久删除不可恢复，调用方必须显式选择。
+PikPakClient.prototype.removeOwnFiles = function (fileIds, mode) {
+  if (mode !== "trash" && mode !== "delete") {
+    return Promise.reject(new Error("不支持的清理模式：" + mode));
+  }
+  var path = mode === "delete"
+    ? "/drive/v1/files:batchDelete"
+    : "/drive/v1/files:batchTrash";
+  return this._request(path, "POST", null, { ids: fileIds });
 };
 
 
@@ -1100,27 +1106,29 @@ gopeed.events.onStart(function (ctx) {
     });
 });
 
-// 下载完成后可选清理本扩展转存到用户网盘的副本。默认保留，失败不影响下载结果。
+// 下载完成后可选清理本扩展转存的副本。默认保留；永久删除仅在用户明确选择时执行。
 gopeed.events.onDone(function (ctx) {
   var req = ctx.task && ctx.task.meta && ctx.task.meta.req;
   var labels = (req && req.labels) || {};
   if (labels["pikpak-share-file"] !== "1") return;
   var settings = gopeed.settings || {};
-  if (settings.cleanup_after_download !== "trash") return;
+  var mode = settings.cleanup_after_download;
+  if (mode !== "trash" && mode !== "delete") return;
   var shareId = labels["pikpak-share-id"];
   var fileId = labels["pikpak-file-id"];
   if (!shareId || !fileId) return;
   var key = restoreCacheKey(shareId, fileId);
   var ownId = storageGet(key);
-  if (!ownId) return; // 分享直链或本账号原有文件，不是扩展转存副本
+  if (!ownId) return; // 无扩展转存记录的分享源文件/账号原有文件绝不清理
   var client = new PikPakClient(settings);
   return client.ensureLogin().then(function (loggedIn) {
     if (!loggedIn) return;
-    return client.trashOwnFile(ownId).then(function () {
+    return client.removeOwnFiles([ownId], mode).then(function () {
       storageSet(key, "");
-      gopeed.logger.info("[pikpak] moved saved copy to trash after download");
+      gopeed.logger.info("[pikpak] cleanup (" + mode + ") saved copy after download");
     });
   }).catch(function (e) {
+    // 清理失败不影响已完成的下载；失败时保留缓存，便于后续重试。
     gopeed.logger.warn("[pikpak] post-download cleanup failed:", (e && e.message) || String(e));
   });
 });

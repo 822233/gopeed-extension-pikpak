@@ -124,9 +124,11 @@ test('anonymous non-video file fails closed with a login hint', async () => {
 
 test('logged in: start saves only the selected file to the drive', async () => {
   const r = runtime([
-    { body: { captcha_token: 'c' } },
+    { body: { captcha_token: 'captcha-file-info' } },
     { body: { file_info: {} } },
+    { body: { captcha_token: 'captcha-restore' } },
     { body: { restore_status: 'RESTORE_COMPLETE', params: { trace_file_ids: '{"c":"own-c"}' } } },
+    { body: { captcha_token: 'captcha-own-file' } },
     { body: { web_content_link: 'https://download.example/own-c' } },
   ], { username: 'u', password: 'p' }, loggedInStorage());
   const req = { url: PENDING, labels: labels('c', 'f') };
@@ -142,8 +144,9 @@ test('logged in: start saves only the selected file to the drive', async () => {
 test('logged in: a file saved before is reused, not saved again', async () => {
   const st = Object.assign(loggedInStorage(), { 'restored:test:c': 'own-c' });
   const r = runtime([
-    { body: { captcha_token: 'c' } },
+    { body: { captcha_token: 'captcha-file-info' } },
     { body: { file_info: {} } },
+    { body: { captcha_token: 'captcha-own-file' } },
     { body: { web_content_link: 'https://download.example/own-c2' } },
   ], { username: 'u', password: 'p' }, st);
   const req = { url: PENDING, labels: labels('c', 'f') };
@@ -232,21 +235,40 @@ test('Range unsupported by CDN does not block an otherwise valid video link', as
   assert.equal(req.url, 'https://stream.example/video');
 });
 
-test('cleanup stays disabled by default and only trashes an extension-saved copy when enabled', async () => {
+test('cleanup defaults to keep; trash and permanent delete only target extension-saved copies', async () => {
   const key = 'restored:test:file';
-  const st = Object.assign(loggedInStorage(), { [key]: 'own-file' });
-  const keep = runtime([], {}, st);
+  const keepStorage = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
+  const keep = runtime([], {}, keepStorage);
   await keep.done({ task: { meta: { req: { labels: labels('file') } } } });
   assert.equal(keep.calls.length, 0);
-  assert.equal(keep.storage[key], 'own-file');
+  assert.equal(keep.storage[key], 'extension-owned-copy');
 
-  const cleanup = runtime([
+  const trashStorage = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
+  const trash = runtime([
     { body: { captcha_token: 'captcha-trash' } },
     { body: {} },
-  ], { username: 'u', password: 'p', cleanup_after_download: 'trash' }, st);
-  await cleanup.done({ task: { meta: { req: { labels: labels('file') } } } });
-  assert.ok(cleanup.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
-  assert.equal(cleanup.storage[key], '');
+  ], { username: 'u', password: 'p', cleanup_after_download: 'trash' }, trashStorage);
+  await trash.done({ task: { meta: { req: { labels: labels('file') } } } });
+  assert.ok(trash.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
+  assert.ok(!trash.calls.some(c => c.url.includes('/drive/v1/files:batchDelete')));
+  assert.equal(trash.storage[key], '');
+
+  const permanentStorage = Object.assign(loggedInStorage(), { [key]: 'extension-owned-copy' });
+  const permanent = runtime([
+    { body: { captcha_token: 'captcha-delete' } },
+    { body: {} },
+  ], { username: 'u', password: 'p', cleanup_after_download: 'delete' }, permanentStorage);
+  await permanent.done({ task: { meta: { req: { labels: labels('file') } } } });
+  const deleteCall = permanent.calls.find(c => c.url.includes('/drive/v1/files:batchDelete'));
+  assert.ok(deleteCall, 'permanent-delete mode calls PikPak batchDelete');
+  assert.deepEqual(JSON.parse(deleteCall.body).ids, ['extension-owned-copy']);
+  assert.ok(!permanent.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
+  assert.equal(permanent.storage[key], '');
+
+  // 分享直链/账号原有文件没有扩展转存缓存，不允许触发删除 API。
+  const untracked = runtime([], { username: 'u', password: 'p', cleanup_after_download: 'delete' }, loggedInStorage());
+  await untracked.done({ task: { meta: { req: { labels: labels('not-restored') } } } });
+  assert.equal(untracked.calls.length, 0);
 });
 
 

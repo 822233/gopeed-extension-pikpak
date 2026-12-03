@@ -4,7 +4,7 @@
   "title": "PikPak 分享下载",
   "description": "解析 mypikpak.com 分享链接：先列出文件供勾选，开始下载时才为选中的文件取直链/转存。视频可匿名下载，zip 等其他文件需填写 PikPak 账号或 refresh_token",
   "icon": "",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "homepage": "https://github.com/TeamBreakerr/gopeed-extension-pikpak",
   "repository": {
     "url": "https://github.com/TeamBreakerr/gopeed-extension-pikpak"
@@ -102,12 +102,13 @@
     {
       "name": "cleanup_after_download",
       "title": "下载完成后清理转存副本",
-      "description": "仅处理本扩展转存到你网盘的副本；默认保留。选择移入回收站后，重新下载可能需要再次转存",
+      "description": "仅处理本扩展转存到你网盘的副本；默认保留。永久删除不可恢复，请谨慎选择",
       "type": "string",
       "value": "0",
       "options": [
         { "label": "保留（默认）", "value": "0" },
-        { "label": "移入回收站", "value": "trash" }
+        { "label": "移入回收站", "value": "trash" },
+        { "label": "永久删除（不可恢复）", "value": "delete" }
       ]
     }
   ]

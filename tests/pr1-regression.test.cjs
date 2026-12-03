@@ -6,7 +6,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../index.js
 
 function runtime(responses = []) {
   const calls = [], logs = [], delays = [];
-  let resolve, start;
+  let resolve, start, done;
   class MessageError extends Error {}
   class XHR {
     open(method, url) { this.method = method; this.url = url; }
@@ -26,7 +26,7 @@ function runtime(responses = []) {
   const context = vm.createContext({
     XMLHttpRequest: XHR, MessageError,
     setTimeout(fn, ms) { delays.push(ms); fn(); },
-    gopeed: { settings: {}, events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; } },
+    gopeed: { settings: {}, events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; }, onDone(fn) { done = fn; } },
       logger: Object.fromEntries(['info', 'warn', 'error'].map(k => [k, (...args) => logs.push(args.join(' '))])) },
   });
   vm.runInContext(source, context);
@@ -69,6 +69,7 @@ test('nonretryable HTTP errors and API password errors are not retried', async (
   const password = runtime([{ body: { share_status: 'PASS_CODE_ERROR' } }]);
   const client = new password.context.PikPakClient({});
   client.captchaToken = 'test';
+  client.captchaAction = 'GET:/drive/v1/share/detail';
   await assert.rejects(password.context.listAllFiles(client, 'test', '', ''), /分享需要密码/);
   assert.equal(password.calls.length, 1);
 });
@@ -77,6 +78,7 @@ test('captcha expiry still refreshes once before replaying the request', async (
   const r = runtime([{ body: { error_code: 9 } }, { body: { captcha_token: 'fresh' } }, { body: { files: [] } }]);
   const client = new r.context.PikPakClient({});
   client.captchaToken = 'old';
+  client.captchaAction = 'GET:/drive/v1/share/detail';
   await client.getShareDetail('test', '', '');
   assert.equal(r.calls.length, 3);
   assert.equal(client.captchaToken, 'fresh');
@@ -141,6 +143,6 @@ test('missing download URL cannot fall back to downloading a share page', async 
   const req = { url: 'https://mypikpak.com/s/test', labels: {
     'pikpak-share-file': '1', 'pikpak-share-id': 'test', 'pikpak-file-id': 'a',
   } };
-  await assert.rejects(r.start({ task: { meta: { req } } }), /没有可用下载地址/);
+  await assert.rejects(r.start({ task: { meta: { req } } }), /匿名访问只提供视频的下载地址/);
   assert.equal(req.url, r.context.PENDING_URL);
 });
