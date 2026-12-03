@@ -321,3 +321,45 @@ test('logged-in preview stream is replaced with the restored full-size file', as
   const restore = r.calls.find(c => c.url.includes('/drive/v1/share/restore'));
   assert.deepEqual(JSON.parse(restore.body).file_ids, ['video']);
 });
+
+
+test('disable media link: anonymous share never falls back to a media stream', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'c' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/media' } }] } } },
+  ], { disable_media_link: '1' });
+  const req = { url: PENDING, labels: labels('video') };
+  await assert.rejects(r.start({ task: { meta: { req } } }), /禁用媒体链接.*原始下载直链/);
+  assert.equal(req.url, PENDING);
+});
+
+test('disable media link: logged-in share restores and requests the original FETCH URL', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'captcha-file-info' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/media' } }] } } },
+    { body: { captcha_token: 'captcha-restore' } },
+    { body: { restore_status: 'RESTORE_COMPLETE', params: { trace_file_ids: '{"video":"own-video"}' } } },
+    { body: { captcha_token: 'captcha-own-file' } },
+    { body: { web_content_link: 'https://download.example/original' } },
+  ], { username: 'u', password: 'p', disable_media_link: '1', use_transcoding: '1' }, loggedInStorage());
+  const req = { url: PENDING, labels: labels('video') };
+  await r.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://download.example/original');
+  const ownFileCall = r.calls.find(c => c.url.includes('/drive/v1/files/own-video'));
+  assert.ok(ownFileCall.url.includes('usage=FETCH'));
+  assert.ok(!req.url.includes('stream.example'));
+});
+
+test('disable media link: cached restored files also use FETCH and ignore media URLs', async () => {
+  const st = Object.assign(loggedInStorage(), { 'restored:test:video': 'own-video' });
+  const r = runtime([
+    { body: { captcha_token: 'captcha-file-info' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/media' } }] } } },
+    { body: { captcha_token: 'captcha-own-file' } },
+    { body: { web_content_link: 'https://download.example/cached-original' } },
+  ], { username: 'u', password: 'p', disable_media_link: '1' }, st);
+  const req = { url: PENDING, labels: labels('video') };
+  await r.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://download.example/cached-original');
+  assert.ok(r.calls.some(c => c.url.includes('/drive/v1/files/own-video?usage=FETCH')));
+});
