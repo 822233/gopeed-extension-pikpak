@@ -102,12 +102,13 @@
     {
       "name": "cleanup_after_download",
       "title": "下载完成后清理转存副本",
-      "description": "仅处理本扩展转存到你网盘的副本；默认保留。选择移入回收站后，重新下载可能需要再次转存",
+      "description": "仅处理本扩展转存到你网盘的副本；默认保留。永久删除不可恢复，请谨慎选择",
       "type": "string",
       "value": "0",
       "options": [
         { "label": "保留（默认）", "value": "0" },
-        { "label": "移入回收站", "value": "trash" }
+        { "label": "移入回收站", "value": "trash" },
+        { "label": "永久删除（不可恢复）", "value": "delete" }
       ]
     }
   ]
