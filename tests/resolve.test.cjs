@@ -92,6 +92,7 @@ test('resolve lists every file with sizes and no per-file link requests', async 
   assert.equal(ctx.res.files[2].path, 'sub');
   assert.equal(ctx.res.files[2].size, 30);
   assert.equal(ctx.res.files[2].req.labels['pikpak-ancestors'], 'f');
+  assert.equal(ctx.res.files[0].req.labels['pikpak-size'], '10');
   assert.ok(ctx.res.files.every(f => f.req.url === PENDING));
   assert.equal(r.calls.length, 3);
   assert.ok(!r.calls.some(c => /file_info|restore/.test(c.url)));
