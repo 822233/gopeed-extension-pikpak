@@ -272,6 +272,38 @@ function requestJsonOnce(opts) {
   });
 }
 
+// 检查匿名视频流是否只是预览片段。只接受真正的 206 单字节 Range 响应；
+// 服务端忽略 Range 返回 200 时，在收到响应头后立即中止，避免意外读取整个视频。
+function probeSize(url) {
+  return new Promise(function (resolve) {
+    var xhr = new XMLHttpRequest();
+    var settled = false;
+    function finish(size) {
+      if (settled) return;
+      settled = true;
+      resolve(size);
+    }
+    xhr.open("GET", url);
+    xhr.timeout = REQUEST_TIMEOUT_MS;
+    xhr.setRequestHeader("User-Agent", DEFAULT_UA);
+    xhr.setRequestHeader("Referer", "https://mypikpak.com/");
+    xhr.setRequestHeader("Range", "bytes=0-0");
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 2 && xhr.status !== 206) {
+        finish(-1);
+        try { xhr.abort(); } catch (e) {}
+      }
+    };
+    xhr.onload = function () {
+      if (xhr.status !== 206) return finish(-1);
+      var m = /\/(\d+)\s*$/.exec(xhr.getResponseHeader("Content-Range") || "");
+      finish(m ? parseInt(m[1], 10) : -1);
+    };
+    xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(-1); };
+    xhr.send(null);
+  });
+}
+
 function httpJson(opts) {
   // Never log queries, passwords, captcha tokens or signed download URLs.
   var endpoint = (opts.method || "GET") + " " + opts.url.split("?")[0];
@@ -726,6 +758,12 @@ function restoreCacheKey(shareId, fileId) {
   return "restored:" + shareId + ":" + fileId;
 }
 
+// 仅将本扩展自己转存到用户网盘的副本移入回收站；不处理分享原文件。
+PikPakClient.prototype.trashOwnFile = function (fileId) {
+  return this._request("/drive/v1/files:batchTrash", "POST", null, { ids: [fileId] });
+};
+
+
 function resolveByRestore(client, shareId, items) {
   // 1) 先试缓存
   var pending = [];
@@ -958,6 +996,7 @@ gopeed.events.onResolve(function (ctx) {
                 "pikpak-share-id": parsed.shareId,
                 "pikpak-file-id": item.id,
                 "pikpak-ancestors": item.ancestors.join(","),
+                "pikpak-size": String(item.size || 0),
               },
             },
           };
@@ -988,6 +1027,8 @@ gopeed.events.onStart(function (ctx) {
     ancestors: labels["pikpak-ancestors"] ? labels["pikpak-ancestors"].split(",") : [],
     url: "",
   };
+  var expectedSize = parseInt(labels["pikpak-size"], 10) || 0;
+  var previewDetected = false;
   var loggedIn = false;
 
   return Promise.resolve()
@@ -1003,14 +1044,35 @@ gopeed.events.onStart(function (ctx) {
       });
     })
     .then(function () {
-      // 先试分享内的直链（匿名时只有视频有），再试已转存过的缓存
+      // 先试分享内的直链（匿名时通常是视频流）。只有媒体流需要检查是否为短预览；
+      // 正式直链、转码模式及不支持 Range 的服务器保持原有下载路径。
       return client.getFileInfo(shareId, item.id).then(function (info) {
-        item.url = pickDownloadUrl(info.file_info || info, client.useTrans);
+        var fi = info.file_info || info;
+        if (fi.web_content_link || client.useTrans) {
+          item.url = pickDownloadUrl(fi, client.useTrans);
+          return;
+        }
+        var stream = pickDownloadUrl(fi, false);
+        if (!stream || !expectedSize) {
+          item.url = stream;
+          return;
+        }
+        return probeSize(stream).then(function (total) {
+          if (total > 0 && total < expectedSize) {
+            previewDetected = true;
+            gopeed.logger.warn(
+              "[pikpak] anonymous stream is a preview: " + total + "/" + expectedSize + " bytes"
+            );
+            return;
+          }
+          // total=-1 表示 Range 不可用；不因此拒绝原本可下载的链接。
+          item.url = stream;
+        });
       });
     })
     .then(function () {
       if (item.url || !loggedIn) return;
-      // 只转存这一个被选中的文件
+      // 只转存这一个被选中的文件；检测到预览片段时也从网盘取完整原文件。
       return resolveByRestore(client, shareId, [item]);
     })
     .then(function () {
@@ -1019,7 +1081,9 @@ gopeed.events.onStart(function (ctx) {
           loggedIn
             ? "已登录，但未能拿到下载地址" +
                 (client.restoreError ? "（" + client.restoreError + "）" : "")
-            : "匿名访问只提供视频的下载地址，其他文件请在扩展设置中填写 PikPak 账号密码或 refresh_token"
+            : previewDetected
+              ? "匿名分享返回的是视频预览片段（小于原文件），无法下载完整视频；请在扩展设置中填写 PikPak 账号或 refresh_token"
+              : "匿名访问只提供视频的下载地址，其他文件请在扩展设置中填写 PikPak 账号密码或 refresh_token"
         );
       }
       req.extra = req.extra || {};
@@ -1034,4 +1098,29 @@ gopeed.events.onStart(function (ctx) {
       gopeed.logger.error("[pikpak] " + message);
       throw new UserError(message);
     });
+});
+
+// 下载完成后可选清理本扩展转存到用户网盘的副本。默认保留，失败不影响下载结果。
+gopeed.events.onDone(function (ctx) {
+  var req = ctx.task && ctx.task.meta && ctx.task.meta.req;
+  var labels = (req && req.labels) || {};
+  if (labels["pikpak-share-file"] !== "1") return;
+  var settings = gopeed.settings || {};
+  if (settings.cleanup_after_download !== "trash") return;
+  var shareId = labels["pikpak-share-id"];
+  var fileId = labels["pikpak-file-id"];
+  if (!shareId || !fileId) return;
+  var key = restoreCacheKey(shareId, fileId);
+  var ownId = storageGet(key);
+  if (!ownId) return; // 分享直链或本账号原有文件，不是扩展转存副本
+  var client = new PikPakClient(settings);
+  return client.ensureLogin().then(function (loggedIn) {
+    if (!loggedIn) return;
+    return client.trashOwnFile(ownId).then(function () {
+      storageSet(key, "");
+      gopeed.logger.info("[pikpak] moved saved copy to trash after download");
+    });
+  }).catch(function (e) {
+    gopeed.logger.warn("[pikpak] post-download cleanup failed:", (e && e.message) || String(e));
+  });
 });

@@ -8,12 +8,15 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../index.js
 
 function runtime(responses = [], settings = {}, storage = {}) {
   const calls = [], logs = [], delays = [];
-  let resolve, start;
+  let resolve, start, done;
   class MessageError extends Error {}
   class XHR {
     open(method, url) { this.method = method; this.url = url; }
     setRequestHeader() {}
-    getResponseHeader() { return this.reply.retryAfter || null; }
+    getResponseHeader(name) {
+      if (name === 'Retry-After') return this.reply.retryAfter || null;
+      return (this.reply.headers && this.reply.headers[name]) || null;
+    }
     send(body) {
       calls.push({ method: this.method, url: this.url, timeout: this.timeout, body });
       const reply = responses.shift();
@@ -30,18 +33,18 @@ function runtime(responses = [], settings = {}, storage = {}) {
     setTimeout(fn, ms) { delays.push(ms); fn(); },
     gopeed: {
       settings,
-      events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; } },
+      events: { onResolve(fn) { resolve = fn; }, onStart(fn) { start = fn; }, onDone(fn) { done = fn; } },
       storage: { get: k => (k in storage ? storage[k] : null), set: (k, v) => { storage[k] = String(v); } },
       logger: Object.fromEntries(['debug', 'info', 'warn', 'error'].map(k => [k, (...a) => logs.push(a.join(' '))])),
     },
   });
   vm.runInContext(source, context);
-  return { context, calls, logs, delays, resolve, start, MessageError, storage };
+  return { context, calls, logs, delays, resolve, start, done, MessageError, storage };
 }
 
 const PENDING = 'https://pikpak-pending.invalid/file';
 const labels = (id, ancestors = '') => ({
-  'pikpak-share-file': '1', 'pikpak-share-id': 'test', 'pikpak-file-id': id, 'pikpak-ancestors': ancestors,
+  'pikpak-share-file': '1', 'pikpak-share-id': 'test', 'pikpak-file-id': id, 'pikpak-ancestors': ancestors, 'pikpak-size': '1000',
 });
 function loggedInStorage() {
   return { device_id: 'dev', account: 'u', access_token: 'tok', refresh_token: 'rt', user_id: 'uid',
@@ -89,6 +92,7 @@ test('resolve lists every file with sizes and no per-file link requests', async 
   assert.equal(ctx.res.files[2].path, 'sub');
   assert.equal(ctx.res.files[2].size, 30);
   assert.equal(ctx.res.files[2].req.labels['pikpak-ancestors'], 'f');
+  assert.equal(ctx.res.files[0].req.labels['pikpak-size'], '10');
   assert.ok(ctx.res.files.every(f => f.req.url === PENDING));
   assert.equal(r.calls.length, 3);
   assert.ok(!r.calls.some(c => /file_info|restore/.test(c.url)));
@@ -192,4 +196,73 @@ test('PR #4: CAPTCHA token is refreshed when the API action changes', async () =
   const ownFileCall = r.calls.find(c => c.url.includes('/drive/v1/files/source-file'));
   assert.ok(!ownFileCall.url.includes('_magic='));
   assert.ok(!ownFileCall.url.includes('usage=FETCH'));
+});
+
+
+test('anonymous full-length video stream passes the Range size check', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'c' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/full' } }] } } },
+    { status: 206, headers: { 'Content-Range': 'bytes 0-0/1000' } },
+  ]);
+  const req = { url: PENDING, labels: labels('video') };
+  await r.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://stream.example/full');
+});
+
+test('anonymous shortened preview stream is rejected with a clear message', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'c' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/preview' } }] } } },
+    { status: 206, headers: { 'Content-Range': 'bytes 0-0/600' } },
+  ]);
+  const req = { url: PENDING, labels: labels('video') };
+  await assert.rejects(r.start({ task: { meta: { req } } }), /预览片段/);
+  assert.equal(req.url, PENDING);
+});
+
+test('Range unsupported by CDN does not block an otherwise valid video link', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'c' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/video' } }] } } },
+    { status: 200, headers: {} },
+  ]);
+  const req = { url: PENDING, labels: labels('video') };
+  await r.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://stream.example/video');
+});
+
+test('cleanup stays disabled by default and only trashes an extension-saved copy when enabled', async () => {
+  const key = 'restored:test:file';
+  const st = Object.assign(loggedInStorage(), { [key]: 'own-file' });
+  const keep = runtime([], {}, st);
+  await keep.done({ task: { meta: { req: { labels: labels('file') } } } });
+  assert.equal(keep.calls.length, 0);
+  assert.equal(keep.storage[key], 'own-file');
+
+  const cleanup = runtime([
+    { body: { captcha_token: 'captcha-trash' } },
+    { body: {} },
+  ], { username: 'u', password: 'p', cleanup_after_download: 'trash' }, st);
+  await cleanup.done({ task: { meta: { req: { labels: labels('file') } } } });
+  assert.ok(cleanup.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
+  assert.equal(cleanup.storage[key], '');
+});
+
+
+test('logged-in preview stream is replaced with the restored full-size file', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'captcha-file-info' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/preview' } }] } } },
+    { status: 206, headers: { 'Content-Range': 'bytes 0-0/600' } },
+    { body: { captcha_token: 'captcha-restore' } },
+    { body: { restore_status: 'RESTORE_COMPLETE', params: { trace_file_ids: '{"video":"own-video"}' } } },
+    { body: { captcha_token: 'captcha-own-file' } },
+    { body: { web_content_link: 'https://download.example/full-video' } },
+  ], { username: 'u', password: 'p' }, loggedInStorage());
+  const req = { url: PENDING, labels: labels('video') };
+  await r.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://download.example/full-video');
+  const restore = r.calls.find(c => c.url.includes('/drive/v1/share/restore'));
+  assert.deepEqual(JSON.parse(restore.body).file_ids, ['video']);
 });
