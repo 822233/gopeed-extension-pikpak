@@ -128,7 +128,15 @@ test('Android fallback restores task metadata from opaque pending URL without ex
   assert.equal(meta.fileId, 'a');
   assert.ok(!task.url.includes('pass'));
   assert.ok(!task.url.includes(meta.shareId + '&'));
-  const req = { url: task.url, labels: {} };
+  // Simulate Gopeed 2.0's request wrapper: mutations must go through its methods.
+  const req = {
+    url: task.url,
+    labels: {},
+    extra: { header: {} },
+    setUrl(url) { this.url = url; },
+    putLabel(key, value) { this.labels[key] = value; },
+    putHeader(key, value) { this.extra.header[key] = value; },
+  };
   const start = runtime([
     { body: { captcha_token: 'c' } },
     { body: { file_info: { web_content_link: 'https://download.example/android-fallback' } } },
