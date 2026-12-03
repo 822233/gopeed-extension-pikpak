@@ -296,7 +296,7 @@ function probeSize(url) {
     };
     xhr.onload = function () {
       if (xhr.status !== 206) return finish(-1);
-      var m = /\\/(\\d+)\\s*$/.exec(xhr.getResponseHeader("Content-Range") || "");
+      var m = /\/(\d+)\s*$/.exec(xhr.getResponseHeader("Content-Range") || "");
       finish(m ? parseInt(m[1], 10) : -1);
     };
     xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(-1); };
