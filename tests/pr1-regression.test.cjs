@@ -69,6 +69,7 @@ test('nonretryable HTTP errors and API password errors are not retried', async (
   const password = runtime([{ body: { share_status: 'PASS_CODE_ERROR' } }]);
   const client = new password.context.PikPakClient({});
   client.captchaToken = 'test';
+  client.captchaAction = 'GET:/drive/v1/share/detail';
   await assert.rejects(password.context.listAllFiles(client, 'test', '', ''), /分享需要密码/);
   assert.equal(password.calls.length, 1);
 });
@@ -77,6 +78,7 @@ test('captcha expiry still refreshes once before replaying the request', async (
   const r = runtime([{ body: { error_code: 9 } }, { body: { captcha_token: 'fresh' } }, { body: { files: [] } }]);
   const client = new r.context.PikPakClient({});
   client.captchaToken = 'old';
+  client.captchaAction = 'GET:/drive/v1/share/detail';
   await client.getShareDetail('test', '', '');
   assert.equal(r.calls.length, 3);
   assert.equal(client.captchaToken, 'fresh');
