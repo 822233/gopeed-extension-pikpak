@@ -4,7 +4,7 @@
   "title": "PikPak 分享下载",
   "description": "解析 mypikpak.com 分享链接：先列出文件供勾选，开始下载时才为选中的文件取直链/转存。视频可匿名下载，zip 等其他文件需填写 PikPak 账号或 refresh_token",
   "icon": "",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "homepage": "https://github.com/TeamBreakerr/gopeed-extension-pikpak",
   "repository": {
     "url": "https://github.com/TeamBreakerr/gopeed-extension-pikpak"
@@ -58,6 +58,17 @@
       "options": [
         { "label": "user.mypikpak.com", "value": "user.mypikpak.com" },
         { "label": "user.mypikpak.net", "value": "user.mypikpak.net" }
+      ]
+    },
+    {
+      "name": "disable_media_link",
+      "title": "禁用媒体链接",
+      "description": "优先获取原始下载直链；没有原始直链时，登录后转存到个人网盘并通过 FETCH 获取。开启后优先级高于“使用转码地址”",
+      "type": "string",
+      "value": "0",
+      "options": [
+        { "label": "关闭（默认）", "value": "0" },
+        { "label": "开启（原始下载链接）", "value": "1" }
       ]
     },
     {
