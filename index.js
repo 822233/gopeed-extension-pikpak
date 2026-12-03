@@ -1308,7 +1308,7 @@ gopeed.events.onError(function (ctx) {
   return resolvePikpakTaskUrl(client, settings, shareId, item, expectedSize)
     .then(function (url) {
       if (!url || url === req.url) throw new Error("PikPak 返回的下载地址没有更新");
-      return req.putLabel("pikpak-url-refresh-attempted", "1")
+      return Promise.resolve(req.putLabel("pikpak-url-refresh-attempted", "1"))
         .then(function () { return req.setUrl(url); })
         .then(function () {
           gopeed.logger.warn("[pikpak] refreshed expired download URL; continuing task once");
