@@ -27,6 +27,7 @@
 - 单文件 / 多文件 / 嵌套目录都保留原始结构
 - 支持密码型分享（在扩展设置里填密码）
 - 视频可选转码地址（清晰度低但更稳）
+- 可选禁用媒体播放链接：优先使用原始下载直链；分享没有原始直链时，登录后转存并使用个人网盘 FETCH 地址，避免把播放/转码流当作原文件
 
 ## 安装
 
@@ -63,6 +64,7 @@ node test/cli.js https://mypikpak.com/s/<share_id>
 | `api_host` | `api-drive.mypikpak.com` | PikPak API 域名。某些规则集（如 ChinaMax）会把 `.net` 误判为中国域名走直连，默认用 `.com` 命中率更高 |
 | `user_host` | `user.mypikpak.com` | captcha/init 域名 |
 | `use_transcoding` | 关闭 | 视频文件是否优先用转码地址 |
+| `disable_media_link` | 关闭 | 禁用媒体播放链接，优先原始下载地址；开启时优先级高于转码选项，无原始直链则需要登录并转存获取 FETCH 地址 |
 | `share_pwd` | 空 | 密码分享时填这里 |
 | `username` / `password` | 空 | PikPak 账号密码。若登录被要求人机验证（扩展里无法完成），改用 `refresh_token` |
 | `refresh_token` | 空 | 从网页端取得的 refresh_token，见下文 |
@@ -94,6 +96,12 @@ PikPak 对 IDC IP 段（DigitalOcean/AWS/各类云厂商）有屏蔽。如果直
 - **Gopeed Docker** 容器需要把 HTTP 代理填到 Gopeed 全局设置里（容器流量不会自动走宿主机的系统代理），或在容器层面用 `HTTP_PROXY` 环境变量。
 
 ## 实现原理
+
+### 原始下载链接与媒体链接
+
+新增的 `disable_media_link` 默认关闭，不改变旧版本行为。开启后扩展不再把分享接口返回的 `medias[].link` 当作下载地址；如果分享接口直接提供 `web_content_link`，仍直接使用。没有原始直链时，必须登录并通过现有转存流程取得个人网盘文件，再使用 `usage=FETCH` 请求原始下载地址。此设置优先于“使用转码地址”。匿名分享没有原始直链时会明确提示需要登录，不会退回媒体播放流。
+
+该选项参考 AList / OpenList 的 PikPak“禁用媒体链接”实现思路：通过 FETCH 获取下载链接，而不是使用媒体播放地址。它能规避部分转码/播放链路导致的文件大小或响应异常，但不能修复 Gopeed 下载器本身对所有 HTTP Range / Content-Range 响应的处理问题。
 
 ### 视频预览检测与转存清理
 
