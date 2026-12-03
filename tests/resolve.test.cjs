@@ -247,3 +247,21 @@ test('cleanup stays disabled by default and only trashes an extension-saved copy
   assert.ok(cleanup.calls.some(c => c.url.includes('/drive/v1/files:batchTrash')));
   assert.equal(cleanup.storage[key], '');
 });
+
+
+test('logged-in preview stream is replaced with the restored full-size file', async () => {
+  const r = runtime([
+    { body: { captcha_token: 'captcha-file-info' } },
+    { body: { file_info: { medias: [{ link: { url: 'https://stream.example/preview' } }] } } },
+    { status: 206, headers: { 'Content-Range': 'bytes 0-0/600' } },
+    { body: { captcha_token: 'captcha-restore' } },
+    { body: { restore_status: 'RESTORE_COMPLETE', params: { trace_file_ids: '{"video":"own-video"}' } } },
+    { body: { captcha_token: 'captcha-own-file' } },
+    { body: { web_content_link: 'https://download.example/full-video' } },
+  ], { username: 'u', password: 'p' }, loggedInStorage());
+  const req = { url: PENDING, labels: labels('video') };
+  await r.start({ task: { meta: { req } } });
+  assert.equal(req.url, 'https://download.example/full-video');
+  const restore = r.calls.find(c => c.url.includes('/drive/v1/share/restore'));
+  assert.deepEqual(JSON.parse(restore.body).file_ids, ['video']);
+});
