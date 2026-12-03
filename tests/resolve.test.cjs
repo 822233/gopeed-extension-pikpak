@@ -124,9 +124,11 @@ test('anonymous non-video file fails closed with a login hint', async () => {
 
 test('logged in: start saves only the selected file to the drive', async () => {
   const r = runtime([
-    { body: { captcha_token: 'c' } },
+    { body: { captcha_token: 'captcha-file-info' } },
     { body: { file_info: {} } },
+    { body: { captcha_token: 'captcha-restore' } },
     { body: { restore_status: 'RESTORE_COMPLETE', params: { trace_file_ids: '{"c":"own-c"}' } } },
+    { body: { captcha_token: 'captcha-own-file' } },
     { body: { web_content_link: 'https://download.example/own-c' } },
   ], { username: 'u', password: 'p' }, loggedInStorage());
   const req = { url: PENDING, labels: labels('c', 'f') };
@@ -142,8 +144,9 @@ test('logged in: start saves only the selected file to the drive', async () => {
 test('logged in: a file saved before is reused, not saved again', async () => {
   const st = Object.assign(loggedInStorage(), { 'restored:test:c': 'own-c' });
   const r = runtime([
-    { body: { captcha_token: 'c' } },
+    { body: { captcha_token: 'captcha-file-info' } },
     { body: { file_info: {} } },
+    { body: { captcha_token: 'captcha-own-file' } },
     { body: { web_content_link: 'https://download.example/own-c2' } },
   ], { username: 'u', password: 'p' }, st);
   const req = { url: PENDING, labels: labels('c', 'f') };
